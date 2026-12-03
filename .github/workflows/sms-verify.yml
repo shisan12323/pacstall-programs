@@ -1,0 +1,96 @@
+name: Actual SocialMediaScraper Pacstall build and native Git contribution
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  actual-install:
+    if: github.actor == 'shisan12323'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      SOCIALMEDIASCRAPER_ENABLE_PAID_REQUESTS: 'false'
+      SOCIALMEDIASCRAPER_PROCESS_BUDGET_USD: '0'
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          fetch-depth: 0
+          persist-credentials: true
+      - name: Install exact public Pacstall and native pre-commit tooling
+        run: |
+          set -euo pipefail
+          curl --fail --silent --show-error --location https://github.com/pacstall/pacstall/releases/download/7.0.0/pacstall_7.0.0-pacstall1_all.deb -o "$RUNNER_TEMP/pacstall.deb"
+          echo "a7601ac53fb0d564e429ef9ecfc8af8361253a0f57c458851bedb5330fcc2275  $RUNNER_TEMP/pacstall.deb" | sha256sum -c
+          sudo apt-get update -qq
+          sudo apt-get install --yes "$RUNNER_TEMP/pacstall.deb"
+          python3 -m venv "$RUNNER_TEMP/precommit"
+          "$RUNNER_TEMP/precommit/bin/pip" --disable-pip-version-check install 'pre-commit==4.5.0'
+          echo "$RUNNER_TEMP/precommit/bin" >> "$GITHUB_PATH"
+          pacstall --version
+      - name: Create actual recipe in native Git with required hooks
+        run: |
+          set -euo pipefail
+          cp ci/sms-template.in "$RUNNER_TEMP/recipe.in"
+          cp ci/sms-verify.cjs "$RUNNER_TEMP/verify-installed.cjs"
+          git fetch origin ee3d5b57c16c970b8d06bec35de06fbf4b91b865
+          git checkout -b add-socialmediascraper-mcp ee3d5b57c16c970b8d06bec35de06fbf4b91b865
+          mkdir -p packages/socialmediascraper-mcp
+          cp "$RUNNER_TEMP/recipe.in" packages/socialmediascraper-mcp/socialmediascraper-mcp.pacscript
+          git config user.name shisan12323
+          git config user.email '175519644+shisan12323@users.noreply.github.com'
+          pre-commit install
+          git add packages/socialmediascraper-mcp/socialmediascraper-mcp.pacscript
+          if ! pre-commit run --files packages/socialmediascraper-mcp/socialmediascraper-mcp.pacscript; then
+            git add packages/socialmediascraper-mcp packagelist srclist
+            pre-commit run --files packages/socialmediascraper-mcp/socialmediascraper-mcp.pacscript packages/socialmediascraper-mcp/.SRCINFO packagelist srclist
+          fi
+          git add packages/socialmediascraper-mcp packagelist srclist
+          git diff --cached --check
+          echo PACSTALL_NATIVE_GIT_PRECOMMIT_OK
+      - name: Actual managed Node prerequisite and native build/install
+        run: |
+          set -euo pipefail
+          sudo pacstall -I nodejs-lts-deb --disable-prompts
+          /usr/bin/node --version
+          /usr/bin/npm --version
+          sudo pacstall -I "$GITHUB_WORKSPACE/packages/socialmediascraper-mcp/socialmediascraper-mcp.pacscript" --disable-prompts --keep
+          dpkg-query -W -f='${Package} ${Version} ${Status}\n' socialmediascraper-mcp
+          dpkg -V socialmediascraper-mcp
+          test -x /usr/bin/socialmediascraper-mcp
+          echo PACSTALL_ACTUAL_SOURCE_BUILD_DPKG_INSTALL_OK
+      - name: Verify original source locks licenses and actual installed MCP
+        run: |
+          set -euo pipefail
+          curl --fail --silent --show-error --location https://github.com/aistudio12/socialmediascraper-mcp-node/releases/download/v0.1.1/socialmediascraper-mcp-0.1.1.tgz -o "$RUNNER_TEMP/client.tgz"
+          echo "98d24faf67114de1596645e40f5808fe514c0acec27a0b8c410aa735439fcc0e  $RUNNER_TEMP/client.tgz" | sha256sum -c
+          python3 - <<'PYTHON'
+          import tarfile,hashlib,json,os,pathlib
+          with tarfile.open(os.environ['RUNNER_TEMP']+'/client.tgz') as t:
+              x={m.name.removeprefix('package/'):hashlib.sha256(t.extractfile(m).read()).hexdigest() for m in t.getmembers() if m.isfile()}
+          assert len(x)==13
+          pathlib.Path(os.environ['RUNNER_TEMP']+'/source-hashes.json').write_text(json.dumps(x))
+          PYTHON
+          /usr/bin/node "$RUNNER_TEMP/verify-installed.cjs" /usr/lib/socialmediascraper-mcp "$RUNNER_TEMP/source-hashes.json"
+          curl --fail --silent --show-error --location https://raw.githubusercontent.com/aistudio12/socialmediascraper-mcp-node/bd8a209862a32f5e713006b0451aa5ee10a4c816/examples/homebrew/smoke.cjs -o "$RUNNER_TEMP/smoke.cjs"
+          echo "ee67d4e7e003aeb912f4c802261c9c9a1b1c4255033247529ee7df7c1798a74c  $RUNNER_TEMP/smoke.cjs" | sha256sum -c
+          /usr/bin/node "$RUNNER_TEMP/smoke.cjs" /usr/bin/socialmediascraper-mcp
+          sudo pacstall -R socialmediascraper-mcp --disable-prompts
+          test ! -e /usr/bin/socialmediascraper-mcp
+          test ! -e /usr/lib/socialmediascraper-mcp
+          echo PACSTALL_INSTALLED_MCP18_AND_UNINSTALL_OK
+      - name: Native hooked commit and own-fork push only after verification
+        run: |
+          set -euo pipefail
+          git diff --cached --name-only > "$RUNNER_TEMP/staged.txt"
+          python3 - <<'PYTHON'
+          import pathlib,os
+          paths=set(pathlib.Path(os.environ['RUNNER_TEMP']+'/staged.txt').read_text().splitlines())
+          allowed={'packages/socialmediascraper-mcp/socialmediascraper-mcp.pacscript','packages/socialmediascraper-mcp/.SRCINFO','packagelist','srclist'}
+          assert paths <= allowed and len(paths)>=3,paths
+          PYTHON
+          git commit -m 'add: socialmediascraper-mcp' -m 'AI-assisted original recipe; actual cloud-native Pacstall build/install/stdio/uninstall and pre-commit verified.' -m 'Assisted-by: Codex'
+          git push origin HEAD:refs/heads/add-socialmediascraper-mcp
+          printf 'PACSTALL_NATIVE_TESTED_COMMIT='
+          git rev-parse HEAD
+          sha256sum packages/socialmediascraper-mcp/socialmediascraper-mcp.pacscript packages/socialmediascraper-mcp/.SRCINFO
+          echo PACSTALL_NATIVE_HOOKED_GIT_PUSH_OK
